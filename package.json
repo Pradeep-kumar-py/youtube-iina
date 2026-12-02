@@ -19,6 +19,20 @@
       "subtitle": "YouTube IINA",
       "description": "Search YouTube videos via yt-dlp without an API key and play them directly in IINA or Browser",
       "mode": "view"
+    },
+    {
+      "name": "subscriptions",
+      "title": "Subscriptions",
+      "subtitle": "YouTube IINA",
+      "description": "View the top latest uploads from your subscribed YouTube channels via RSS and play in IINA",
+      "mode": "view"
+    },
+    {
+      "name": "library",
+      "title": "My Library",
+      "subtitle": "YouTube IINA",
+      "description": "Browse your Liked Videos and custom playlists, and play entire folders in IINA",
+      "mode": "view"
     }
   ],
   "preferences": [
@@ -35,37 +49,35 @@
       "type": "textfield",
       "required": false,
       "title": "Node Path",
-      "description": "Path to the Node.js executable (used by yt-dlp for JS extraction). Run `which node` in terminal to find its path.",
+      "description": "Optional path to Node.js (used by yt-dlp for JS extraction). Run `which node` in terminal to find its path.",
       "placeholder": "/Users/username/.local/share/mise/installs/node/26/bin/node"
-    },
-    {
-      "name": "chromeProfile",
-      "type": "textfield",
-      "required": false,
-      "title": "Chrome Profile (Subscriptions)",
-      "description": "Optional Chrome profile folder name for Subscriptions (e.g., Default or Profile 1). Leave blank for your main Chrome profile.",
-      "placeholder": "Default"
     },
     {
       "name": "resultCount",
       "type": "dropdown",
       "required": false,
       "title": "Results Per Search",
-      "description": "Number of videos to fetch per search (fewer = slightly faster).",
+      "description": "Number of videos to fetch per search query (fewer = slightly faster).",
       "default": "15",
       "data": [
-        {
-          "title": "10 videos",
-          "value": "10"
-        },
-        {
-          "title": "15 videos",
-          "value": "15"
-        },
-        {
-          "title": "20 videos",
-          "value": "20"
-        }
+        { "title": "10 videos", "value": "10" },
+        { "title": "15 videos", "value": "15" },
+        { "title": "20 videos", "value": "20" }
+      ]
+    },
+    {
+      "name": "videosPerChannel",
+      "type": "dropdown",
+      "required": false,
+      "title": "Top Latest Videos Per Channel",
+      "description": "How many of the newest uploads to pull per subscribed channel in Subscriptions.",
+      "default": "3",
+      "data": [
+        { "title": "Top 1 latest video", "value": "1" },
+        { "title": "Top 3 latest videos", "value": "3" },
+        { "title": "Top 5 latest videos", "value": "5" },
+        { "title": "Top 10 latest videos", "value": "10" },
+        { "title": "All 15 latest videos", "value": "15" }
       ]
     },
     {
@@ -76,18 +88,9 @@
       "description": "Number of columns in the video grid.",
       "default": "5",
       "data": [
-        {
-          "title": "Small (5 columns)",
-          "value": "5"
-        },
-        {
-          "title": "Medium (4 columns)",
-          "value": "4"
-        },
-        {
-          "title": "Large (3 columns)",
-          "value": "3"
-        }
+        { "title": "Small (5 columns)", "value": "5" },
+        { "title": "Medium (4 columns)", "value": "4" },
+        { "title": "Large (3 columns)", "value": "3" }
       ]
     },
     {
@@ -98,18 +101,9 @@
       "description": "Default action when pressing Enter on a video.",
       "default": "iina",
       "data": [
-        {
-          "title": "Play in IINA",
-          "value": "iina"
-        },
-        {
-          "title": "Open in Browser",
-          "value": "browser"
-        },
-        {
-          "title": "Show Details",
-          "value": "details"
-        }
+        { "title": "Play in IINA", "value": "iina" },
+        { "title": "Open in Browser", "value": "browser" },
+        { "title": "Show Details", "value": "details" }
       ]
     },
     {

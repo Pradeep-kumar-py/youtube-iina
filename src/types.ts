@@ -2,22 +2,25 @@ export interface Preferences {
   ytdlpPath: string;
   nodePath?: string;
   resultCount: string;
+  videosPerChannel: string;
   gridColumns: string;
   primaryAction: "iina" | "browser" | "details";
   showRecentVideos: boolean;
-  chromeProfile?: string;
 }
 
-export type FilterMode = "relevance" | "date" | "views" | "subscriptions";
+export type SortOrder = "relevance" | "date" | "views";
 
 export interface Video {
   id: string;
   title: string;
   url: string;
   channel: string;
+  channelId?: string;
+  channelUrl?: string;
   thumbnail: string;
   viewCount?: number;
   durationString?: string;
+  publishedAt?: string;
   watchedAt?: number;
 }
 
@@ -27,5 +30,21 @@ export interface VideoDetails {
   likeCount?: number;
   viewCount?: number;
   durationString?: string;
+  channelId?: string;
   channelUrl?: string;
+}
+
+export interface SubscribedChannel {
+  id: string;
+  title: string;
+  url?: string;
+  subscribedAt: number;
+}
+
+export interface Playlist {
+  id: string;
+  name: string;
+  videos: Video[];
+  createdAt: number;
+  updatedAt: number;
 }
