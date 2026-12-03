@@ -37,7 +37,7 @@ export async function addRecentVideo(video: Video): Promise<Video[]> {
   const current = await getRecentVideos();
   const updated = [{ ...video, watchedAt: Date.now() }, ...current.filter((v) => v.id !== video.id)].slice(
     0,
-    MAX_RECENT_VIDEOS
+    MAX_RECENT_VIDEOS,
   );
   await writeArray(KEYS.RECENT_VIDEOS, updated);
   return updated;
@@ -63,7 +63,7 @@ export async function getSubscribedChannels(): Promise<SubscribedChannel[]> {
 }
 
 export async function subscribeChannel(
-  channel: Omit<SubscribedChannel, "subscribedAt">
+  channel: Omit<SubscribedChannel, "subscribedAt">,
 ): Promise<{ added: boolean; channels: SubscribedChannel[] }> {
   const current = await getSubscribedChannels();
   if (current.some((c) => c.id === channel.id)) {
@@ -83,7 +83,7 @@ export async function unsubscribeChannel(channelId: string): Promise<SubscribedC
 }
 
 export async function importSubscribedChannels(
-  incoming: Omit<SubscribedChannel, "subscribedAt">[]
+  incoming: Omit<SubscribedChannel, "subscribedAt">[],
 ): Promise<{ addedCount: number; channels: SubscribedChannel[] }> {
   const current = await getSubscribedChannels();
   const existingIds = new Set(current.map((c) => c.id));
@@ -157,7 +157,7 @@ export async function createPlaylist(name: string, initialVideo?: Video): Promis
 export async function renamePlaylist(playlistId: string, newName: string): Promise<Playlist[]> {
   const current = await getPlaylists();
   const updated = current.map((pl) =>
-    pl.id === playlistId ? { ...pl, name: newName.trim(), updatedAt: Date.now() } : pl
+    pl.id === playlistId ? { ...pl, name: newName.trim(), updatedAt: Date.now() } : pl,
   );
   await writeArray(KEYS.PLAYLISTS, updated);
   return updated;
@@ -172,7 +172,7 @@ export async function deletePlaylist(playlistId: string): Promise<Playlist[]> {
 
 export async function addVideoToPlaylist(
   playlistId: string,
-  video: Video
+  video: Video,
 ): Promise<{ added: boolean; playlists: Playlist[] }> {
   const current = await getPlaylists();
   let added = false;
@@ -200,10 +200,49 @@ export async function addVideoToPlaylist(
 export async function removeVideoFromPlaylist(playlistId: string, videoId: string): Promise<Playlist[]> {
   const current = await getPlaylists();
   const updated = current.map((pl) =>
-    pl.id === playlistId
-      ? { ...pl, videos: pl.videos.filter((v) => v.id !== videoId), updatedAt: Date.now() }
-      : pl
+    pl.id === playlistId ? { ...pl, videos: pl.videos.filter((v) => v.id !== videoId), updatedAt: Date.now() } : pl,
   );
   await writeArray(KEYS.PLAYLISTS, updated);
   return updated;
+}
+
+export async function saveYouTubePlaylist(
+  name: string,
+  videos: Video[],
+  sourcePlaylistId?: string,
+  sourcePlaylistUrl?: string,
+): Promise<{ updated: boolean; playlist: Playlist; playlists: Playlist[] }> {
+  const current = await getPlaylists();
+  const now = Date.now();
+  const cleanName = name.trim() || "Saved Playlist";
+
+  const existing = sourcePlaylistId ? current.find((pl) => pl.sourcePlaylistId === sourcePlaylistId) : undefined;
+
+  if (existing) {
+    const existingIds = new Set(existing.videos.map((v) => v.id));
+    const mergedVideos = [...existing.videos, ...videos.filter((v) => !existingIds.has(v.id))];
+    const updatedPlaylist: Playlist = {
+      ...existing,
+      videos: mergedVideos.length > 0 ? mergedVideos : videos,
+      sourcePlaylistUrl: sourcePlaylistUrl || existing.sourcePlaylistUrl,
+      updatedAt: now,
+    };
+    const updatedPlaylists = current.map((pl) => (pl.id === existing.id ? updatedPlaylist : pl));
+    await writeArray(KEYS.PLAYLISTS, updatedPlaylists);
+    return { updated: true, playlist: updatedPlaylist, playlists: updatedPlaylists };
+  }
+
+  const newPlaylist: Playlist = {
+    id: `${now}-${Math.random().toString(36).slice(2, 8)}`,
+    name: cleanName,
+    videos,
+    createdAt: now,
+    updatedAt: now,
+    sourcePlaylistId,
+    sourcePlaylistUrl,
+  };
+
+  const updatedPlaylists = [newPlaylist, ...current];
+  await writeArray(KEYS.PLAYLISTS, updatedPlaylists);
+  return { updated: false, playlist: newPlaylist, playlists: updatedPlaylists };
 }

@@ -1,29 +1,10 @@
-import {
-  Action,
-  Grid,
-  Icon,
-  Toast,
-  getPreferenceValues,
-  open,
-  showToast,
-} from "@raycast/api";
+import { Action, Grid, Icon, Toast, getPreferenceValues, showToast } from "@raycast/api";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import {
-  addRecentVideo,
-  addVideoToPlaylist,
-  clearRecentVideos,
-  getLikedVideos,
-  getPlaylists,
-  getRecentVideos,
-  getSubscribedChannels,
-  removeRecentVideo,
-  subscribeChannel,
-  toggleLikedVideo,
-  unsubscribeChannel,
-} from "./storage";
-import { Playlist, Preferences, SortOrder, SubscribedChannel, Video } from "./types";
+import { PlaylistGridItem } from "./PlaylistGridItem";
+import { Preferences, SortOrder, Video, YouTubePlaylist } from "./types";
+import { useVideoLibrary } from "./useVideoLibrary";
 import { VideoGridItem } from "./VideoGridItem";
-import { isYouTubeUrl, resolveChannelId, searchVideos } from "./ytdlp";
+import { extractPlaylistIdFromUrl, isYouTubeUrl, searchYouTube } from "./ytdlp";
 
 function extractVideoIdFromUrl(rawUrl: string): string {
   const match = rawUrl.match(/(?:v=|\/shorts\/|\/live\/|youtu\.be\/)([a-zA-Z0-9_-]{11})/);
@@ -36,149 +17,89 @@ export default function SearchVideosCommand() {
 
   const [searchText, setSearchText] = useState("");
   const [sortOrder, setSortOrder] = useState<SortOrder>("relevance");
-  const [results, setResults] = useState<Video[]>([]);
-  const [recentVideos, setRecentVideos] = useState<Video[]>([]);
-  const [likedVideos, setLikedVideos] = useState<Video[]>([]);
-  const [subscribedChannels, setSubscribedChannels] = useState<SubscribedChannel[]>([]);
-  const [playlists, setPlaylists] = useState<Playlist[]>([]);
+  const [videoResults, setVideoResults] = useState<Video[]>([]);
+  const [playlistResults, setPlaylistResults] = useState<YouTubePlaylist[]>([]);
   const [isLoading, setIsLoading] = useState(false);
 
-  // Hydrate local state on mount
-  useEffect(() => {
-    Promise.all([
-      getRecentVideos(),
-      getLikedVideos(),
-      getSubscribedChannels(),
-      getPlaylists(),
-    ]).then(([recents, liked, channels, savedPlaylists]) => {
-      setRecentVideos(recents);
-      setLikedVideos(liked);
-      setSubscribedChannels(channels);
-      setPlaylists(savedPlaylists);
-    });
-  }, []);
+  const {
+    recentVideos,
+    likedVideos,
+    setLikedVideos,
+    subscribedChannels,
+    setSubscribedChannels,
+    playlists,
+    setPlaylists,
+    likedIds,
+    isChannelSubscribed,
+    handlePlayInIINA,
+    handleOpenInBrowser,
+    handleToggleLike,
+    handleToggleSubscribe,
+    handleAddToPlaylist,
+    handlePlaylistCreated,
+    handleSaveYouTubePlaylist,
+    handleRemoveRecent,
+    handleClearRecents,
+  } = useVideoLibrary();
 
-  const likedIds = useMemo(() => new Set(likedVideos.map((v) => v.id)), [likedVideos]);
-  const subscribedIds = useMemo(() => new Set(subscribedChannels.map((c) => c.id)), [subscribedChannels]);
-
-  const handlePlayInIINA = useCallback(async (video: Video) => {
-    const updated = await addRecentVideo(video);
-    setRecentVideos(updated);
-    await open(video.url, "com.colliderli.iina");
-  }, []);
-
-  const handleOpenInBrowser = useCallback(async (video: Video) => {
-    const updated = await addRecentVideo(video);
-    setRecentVideos(updated);
-    await open(video.url);
-  }, []);
-
-  const handleToggleLike = useCallback(async (video: Video) => {
-    const { liked, videos } = await toggleLikedVideo(video);
-    setLikedVideos(videos);
-    await showToast({
-      style: Toast.Style.Success,
-      title: liked ? "Added to Liked Videos" : "Removed from Liked Videos",
-    });
-  }, []);
-
-  const handleToggleSubscribe = useCallback(
-    async (video: Video) => {
-      const existingById = video.channelId
-        ? subscribedChannels.find((c) => c.id === video.channelId)
-        : subscribedChannels.find((c) => c.title.toLowerCase() === video.channel.toLowerCase());
-
-      if (existingById) {
-        const updated = await unsubscribeChannel(existingById.id);
-        setSubscribedChannels(updated);
-        await showToast({
-          style: Toast.Style.Success,
-          title: `Unsubscribed from ${existingById.title}`,
-        });
-        return;
+  const savedPlaylistsBySourceId = useMemo(() => {
+    const map = new Map<string, (typeof playlists)[number]>();
+    for (const pl of playlists) {
+      if (pl.sourcePlaylistId) {
+        map.set(pl.sourcePlaylistId, pl);
       }
+    }
+    return map;
+  }, [playlists]);
 
-      const toast = await showToast({
-        style: Toast.Style.Animated,
-        title: `Subscribing to ${video.channel}...`,
-      });
-
-      const resolvedId = await resolveChannelId(video);
-      if (!resolvedId) {
-        toast.style = Toast.Style.Failure;
-        toast.title = "Could not resolve channel ID";
-        toast.message = "Try opening Video Details (⌘+Enter) first and subscribing from there.";
-        return;
-      }
-
-      const { added, channels } = await subscribeChannel({
-        id: resolvedId,
-        title: video.channel,
-        url: video.channelUrl || `https://www.youtube.com/channel/${resolvedId}`,
-      });
-
-      setSubscribedChannels(channels);
-      // Cache resolved channelId on current results so future toggles are instant
-      setResults((prev) => prev.map((v) => (v.id === video.id ? { ...v, channelId: resolvedId } : v)));
-
-      toast.style = added ? Toast.Style.Success : Toast.Style.Animated;
-      toast.title = added ? `Subscribed to ${video.channel}` : `Already subscribed to ${video.channel}`;
-    },
-    [subscribedChannels]
-  );
-
-  const handleAddToPlaylist = useCallback(
-    async (playlistId: string, video: Video) => {
-      const targetPlaylist = playlists.find((p) => p.id === playlistId);
-      const { added, playlists: updated } = await addVideoToPlaylist(playlistId, video);
-      setPlaylists(updated);
-
-      await showToast({
-        style: added ? Toast.Style.Success : Toast.Style.Animated,
-        title: added
-          ? `Added to "${targetPlaylist?.name || "Playlist"}"`
-          : `Already in "${targetPlaylist?.name || "Playlist"}"`,
-      });
-    },
-    [playlists]
-  );
-
-  const handlePlaylistCreated = useCallback((created: Playlist) => {
-    setPlaylists((prev) => [created, ...prev]);
+  const handleChannelResolved = useCallback((videoId: string, channelId: string) => {
+    setVideoResults((prev) => prev.map((v) => (v.id === videoId ? { ...v, channelId } : v)));
   }, []);
 
-  const handleRemoveRecent = useCallback(async (videoId: string) => {
-    const updated = await removeRecentVideo(videoId);
-    setRecentVideos(updated);
-  }, []);
-
-  const handleClearRecents = useCallback(async () => {
-    await clearRecentVideos();
-    setRecentVideos([]);
-    await showToast({ style: Toast.Style.Success, title: "Recent videos cleared" });
-  }, []);
-
-  // Run debounced yt-dlp search when query or sort order changes
+  // Run debounced yt-dlp search when query or sort/filter order changes
   useEffect(() => {
     const query = searchText.trim();
     if (!query) {
-      setResults([]);
+      setVideoResults([]);
+      setPlaylistResults([]);
       setIsLoading(false);
       return;
     }
 
-    if (isYouTubeUrl(query)) {
+    const isDirectVideo = isYouTubeUrl(query);
+    const directPlaylistId = extractPlaylistIdFromUrl(query);
+
+    if (isDirectVideo || directPlaylistId) {
       const normalizedUrl = query.startsWith("http") ? query : `https://${query}`;
-      const id = extractVideoIdFromUrl(normalizedUrl);
-      setResults([
-        {
-          id,
-          title: normalizedUrl,
-          url: normalizedUrl,
-          channel: "Direct YouTube Link",
-          thumbnail: id !== "direct-url" ? `https://i.ytimg.com/vi/${id}/hqdefault.jpg` : "",
-        },
-      ]);
+      if (isDirectVideo) {
+        const id = extractVideoIdFromUrl(normalizedUrl);
+        setVideoResults([
+          {
+            id,
+            title: normalizedUrl,
+            url: normalizedUrl,
+            channel: "Direct YouTube Link",
+            thumbnail: id !== "direct-url" ? `https://i.ytimg.com/vi/${id}/hqdefault.jpg` : "",
+          },
+        ]);
+      } else {
+        setVideoResults([]);
+      }
+
+      if (directPlaylistId) {
+        setPlaylistResults([
+          {
+            id: directPlaylistId,
+            title: normalizedUrl,
+            url: `https://www.youtube.com/playlist?list=${directPlaylistId}`,
+            channel: "Direct YouTube Playlist",
+            thumbnail: "",
+          },
+        ]);
+      } else {
+        setPlaylistResults([]);
+      }
+
       setIsLoading(false);
       return;
     }
@@ -186,9 +107,10 @@ export default function SearchVideosCommand() {
     const controller = new AbortController();
     const timer = setTimeout(() => {
       setIsLoading(true);
-      searchVideos(query, sortOrder, controller.signal)
-        .then((videos) => {
-          setResults(videos);
+      searchYouTube(query, sortOrder, controller.signal)
+        .then(({ videos, playlists: foundPlaylists }) => {
+          setVideoResults(videos);
+          setPlaylistResults(foundPlaylists);
           setIsLoading(false);
         })
         .catch((error: Error) => {
@@ -209,8 +131,16 @@ export default function SearchVideosCommand() {
     };
   }, [searchText, sortOrder]);
 
-  const isShowingRecents = searchText.trim() === "" && prefs.showRecentVideos && recentVideos.length > 0;
-  const displayedVideos = searchText.trim() === "" ? (prefs.showRecentVideos ? recentVideos : []) : results;
+  const isQueryEmpty = searchText.trim() === "";
+  const isShowingRecents = isQueryEmpty && prefs.showRecentVideos && recentVideos.length > 0;
+  const displayedVideos = isQueryEmpty ? (prefs.showRecentVideos ? recentVideos : []) : videoResults;
+  const displayedPlaylists = isQueryEmpty
+    ? []
+    : sortOrder === "playlists"
+      ? playlistResults
+      : playlistResults.slice(0, columns);
+
+  const hasAnyResults = displayedVideos.length > 0 || displayedPlaylists.length > 0;
 
   return (
     <Grid
@@ -220,68 +150,90 @@ export default function SearchVideosCommand() {
       isLoading={isLoading}
       searchText={searchText}
       onSearchTextChange={setSearchText}
-      searchBarPlaceholder="Search YouTube or paste URL..."
+      searchBarPlaceholder="Search YouTube videos & playlists or paste URL..."
       searchBarAccessory={
         <Grid.Dropdown
-          tooltip="Sort Results"
+          tooltip="Sort & Filter Results"
           value={sortOrder}
           onChange={(newValue) => setSortOrder(newValue as SortOrder)}
         >
           <Grid.Dropdown.Item title="Relevance" value="relevance" icon={Icon.MagnifyingGlass} />
           <Grid.Dropdown.Item title="Upload Date" value="date" icon={Icon.Calendar} />
           <Grid.Dropdown.Item title="View Count" value="views" icon={Icon.Eye} />
+          <Grid.Dropdown.Item title="Playlists Only" value="playlists" icon={Icon.List} />
         </Grid.Dropdown>
       }
     >
-      {displayedVideos.length === 0 && !isLoading ? (
+      {!hasAnyResults && !isLoading ? (
         <Grid.EmptyView
-          icon={Icon.Video}
-          title="Search YouTube"
-          description="Type a query above or paste a YouTube link to play directly in IINA."
+          icon={sortOrder === "playlists" ? Icon.List : Icon.Video}
+          title={isQueryEmpty ? "Search YouTube" : "No Results Found"}
+          description={
+            isQueryEmpty
+              ? "Type a query above or paste a YouTube video/playlist link to play in IINA."
+              : "Try a different search query or filter."
+          }
         />
       ) : (
-        <Grid.Section title={isShowingRecents ? "Recent Videos" : undefined}>
-          {displayedVideos.map((video) => {
-            const isSubscribed = video.channelId
-              ? subscribedIds.has(video.channelId)
-              : subscribedChannels.some((c) => c.title.toLowerCase() === video.channel.toLowerCase());
+        <>
+          {displayedPlaylists.length > 0 && (
+            <Grid.Section title="Recommended Playlists">
+              {displayedPlaylists.map((playlist) => (
+                <PlaylistGridItem
+                  key={`pl-${playlist.id}`}
+                  playlist={playlist}
+                  savedPlaylist={savedPlaylistsBySourceId.get(playlist.id)}
+                  likedVideos={likedVideos}
+                  subscribedChannels={subscribedChannels}
+                  playlists={playlists}
+                  onLikedChange={setLikedVideos}
+                  onSubscribedChange={setSubscribedChannels}
+                  onPlaylistsChange={setPlaylists}
+                  onSavePlaylist={handleSaveYouTubePlaylist}
+                />
+              ))}
+            </Grid.Section>
+          )}
 
-            return (
-              <VideoGridItem
-                key={video.id}
-                video={video}
-                isLiked={likedIds.has(video.id)}
-                isSubscribed={isSubscribed}
-                playlists={playlists}
-                onPlayInIINA={handlePlayInIINA}
-                onOpenInBrowser={handleOpenInBrowser}
-                onToggleLike={handleToggleLike}
-                onToggleSubscribe={handleToggleSubscribe}
-                onAddToPlaylist={handleAddToPlaylist}
-                onPlaylistCreated={handlePlaylistCreated}
-                extraActions={
-                  isShowingRecents ? (
-                    <>
-                      <Action
-                        title="Remove from Recent Videos"
-                        icon={Icon.Trash}
-                        style={Action.Style.Destructive}
-                        shortcut={{ modifiers: ["ctrl"], key: "x" }}
-                        onAction={() => handleRemoveRecent(video.id)}
-                      />
-                      <Action
-                        title="Clear All Recent Videos"
-                        icon={Icon.Trash}
-                        style={Action.Style.Destructive}
-                        onAction={handleClearRecents}
-                      />
-                    </>
-                  ) : undefined
-                }
-              />
-            );
-          })}
-        </Grid.Section>
+          {displayedVideos.length > 0 && (
+            <Grid.Section title={isShowingRecents ? "Recent Videos" : "Videos"}>
+              {displayedVideos.map((video) => (
+                <VideoGridItem
+                  key={video.id}
+                  video={video}
+                  isLiked={likedIds.has(video.id)}
+                  isSubscribed={isChannelSubscribed(video)}
+                  playlists={playlists}
+                  onPlayInIINA={handlePlayInIINA}
+                  onOpenInBrowser={handleOpenInBrowser}
+                  onToggleLike={handleToggleLike}
+                  onToggleSubscribe={(v) => handleToggleSubscribe(v, handleChannelResolved)}
+                  onAddToPlaylist={handleAddToPlaylist}
+                  onPlaylistCreated={handlePlaylistCreated}
+                  extraActions={
+                    isShowingRecents ? (
+                      <>
+                        <Action
+                          title="Remove from Recent Videos"
+                          icon={Icon.Trash}
+                          style={Action.Style.Destructive}
+                          shortcut={{ modifiers: ["ctrl"], key: "x" }}
+                          onAction={() => handleRemoveRecent(video.id)}
+                        />
+                        <Action
+                          title="Clear All Recent Videos"
+                          icon={Icon.Trash}
+                          style={Action.Style.Destructive}
+                          onAction={handleClearRecents}
+                        />
+                      </>
+                    ) : undefined
+                  }
+                />
+              ))}
+            </Grid.Section>
+          )}
+        </>
       )}
     </Grid>
   );

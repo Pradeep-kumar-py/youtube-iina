@@ -98,13 +98,13 @@ export default function LibraryCommand() {
         setPlaylists(savedPlaylists);
         setSubscribedChannels(channels);
         setIsLoading(false);
-      }
+      },
     );
   }, []);
 
   const activePlaylist = useMemo(
     () => (selectedFolderId === LIKED_FOLDER_ID ? undefined : playlists.find((p) => p.id === selectedFolderId)),
-    [selectedFolderId, playlists]
+    [selectedFolderId, playlists],
   );
 
   const currentFolderName = selectedFolderId === LIKED_FOLDER_ID ? "Liked Videos" : activePlaylist?.name || "Playlist";
@@ -117,9 +117,7 @@ export default function LibraryCommand() {
   const displayedVideos = useMemo(() => {
     const q = searchText.trim().toLowerCase();
     if (!q) return rawFolderVideos;
-    return rawFolderVideos.filter(
-      (v) => v.title.toLowerCase().includes(q) || v.channel.toLowerCase().includes(q)
-    );
+    return rawFolderVideos.filter((v) => v.title.toLowerCase().includes(q) || v.channel.toLowerCase().includes(q));
   }, [rawFolderVideos, searchText]);
 
   const likedIds = useMemo(() => new Set(likedVideos.map((v) => v.id)), [likedVideos]);
@@ -191,7 +189,7 @@ export default function LibraryCommand() {
       toast.style = added ? Toast.Style.Success : Toast.Style.Animated;
       toast.title = added ? `Subscribed to ${video.channel}` : `Already subscribed to ${video.channel}`;
     },
-    [subscribedChannels]
+    [subscribedChannels],
   );
 
   const handleAddToPlaylist = useCallback(
@@ -207,7 +205,7 @@ export default function LibraryCommand() {
           : `Already in "${targetPlaylist?.name || "Playlist"}"`,
       });
     },
-    [playlists]
+    [playlists],
   );
 
   const handlePlaylistCreated = useCallback((created: Playlist) => {
@@ -227,7 +225,7 @@ export default function LibraryCommand() {
         await showToast({ style: Toast.Style.Success, title: `Removed from "${activePlaylist.name}"` });
       }
     },
-    [selectedFolderId, activePlaylist]
+    [selectedFolderId, activePlaylist],
   );
 
   const handleDeleteCurrentPlaylist = useCallback(async () => {
@@ -305,6 +303,13 @@ export default function LibraryCommand() {
               />
               {activePlaylist && (
                 <>
+                  {activePlaylist.sourcePlaylistUrl && (
+                    <Action.OpenInBrowser
+                      title="Open Playlist on YouTube"
+                      url={activePlaylist.sourcePlaylistUrl}
+                      shortcut={{ modifiers: ["cmd", "shift"], key: "o" }}
+                    />
+                  )}
                   <Action.Push
                     title="Rename Playlist"
                     icon={Icon.Pencil}
@@ -365,6 +370,13 @@ export default function LibraryCommand() {
                   />
                   {activePlaylist && (
                     <>
+                      {activePlaylist.sourcePlaylistUrl && (
+                        <Action.OpenInBrowser
+                          title="Open Playlist on YouTube"
+                          url={activePlaylist.sourcePlaylistUrl}
+                          shortcut={{ modifiers: ["cmd", "shift"], key: "o" }}
+                        />
+                      )}
                       <Action.Push
                         title="Rename Playlist"
                         icon={Icon.Pencil}

@@ -77,6 +77,7 @@ interface VideoGridItemProps {
   onAddToPlaylist: (playlistId: string, video: Video) => Promise<void>;
   onPlaylistCreated: (playlist: Playlist) => void;
   extraActions?: React.ReactNode;
+  extraActionsTitle?: string;
 }
 
 export function VideoGridItem({
@@ -91,6 +92,7 @@ export function VideoGridItem({
   onAddToPlaylist,
   onPlaylistCreated,
   extraActions,
+  extraActionsTitle,
 }: VideoGridItemProps) {
   const prefs = getPreferenceValues<Preferences>();
   const { push } = useNavigation();
@@ -193,7 +195,7 @@ export function VideoGridItem({
             />
           </ActionPanel.Section>
 
-          {extraActions && <ActionPanel.Section>{extraActions}</ActionPanel.Section>}
+          {extraActions && <ActionPanel.Section title={extraActionsTitle}>{extraActions}</ActionPanel.Section>}
 
           <ActionPanel.Section>
             <Action.CopyToClipboard

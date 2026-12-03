@@ -3,7 +3,7 @@ import { execFile } from "child_process";
 import { writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
-import { Preferences, SortOrder, SubscribedChannel, Video, VideoDetails } from "./types";
+import { Preferences, SortOrder, SubscribedChannel, Video, VideoDetails, YouTubePlaylist } from "./types";
 
 /**
  * Injects the user's configured Node (e.g., mise) and yt-dlp directories into PATH.
@@ -23,28 +23,54 @@ function getExecEnv(prefs: Preferences): NodeJS.ProcessEnv {
 }
 
 /**
- * Checks if the user pasted a direct YouTube link into the search bar.
+ * Checks if the user pasted a direct YouTube video link into the search bar.
  */
 export function isYouTubeUrl(input: string): boolean {
   return /^(https?:\/\/)?(www\.|m\.)?(youtube\.com\/(watch\?v=|shorts\/|live\/)|youtu\.be\/)/i.test(input.trim());
 }
 
 /**
- * Fast anonymous search via --flat-playlist --dump-single-json.
+ * Checks if the user pasted a YouTube playlist URL (or a watch URL with a list= parameter).
  */
-export function searchVideos(query: string, sortOrder: SortOrder, signal: AbortSignal): Promise<Video[]> {
+export function extractPlaylistIdFromUrl(input: string): string | null {
+  const trimmed = input.trim();
+  if (!/^(https?:\/\/)?(www\.|m\.)?(youtube\.com|youtu\.be)\//i.test(trimmed)) {
+    return null;
+  }
+  const match = trimmed.match(/[?&]list=([a-zA-Z0-9_-]+)/);
+  if (!match) return null;
+  const listId = match[1];
+  // YouTube Mix playlists (RD...) cannot be fetched standalone via /playlist?list=
+  return listId.startsWith("RD") ? null : listId;
+}
+
+export function formatDuration(seconds?: unknown): string | undefined {
+  if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds <= 0) return undefined;
+  const total = Math.floor(seconds);
+  const hrs = Math.floor(total / 3600);
+  const mins = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  }
+  return `${mins}:${String(secs).padStart(2, "0")}`;
+}
+
+function runYtDlpJson(
+  args: string[],
+  signal?: AbortSignal,
+  maxBuffer = 1024 * 1024 * 20,
+): Promise<Record<string, unknown>> {
   const prefs = getPreferenceValues<Preferences>();
   const ytdlp = prefs.ytdlpPath.trim();
-  const count = parseInt(prefs.resultCount || "15", 10);
-  const prefix = sortOrder === "date" ? `ytsearchdate${count}` : `ytsearch${count}`;
 
   return new Promise((resolve, reject) => {
     execFile(
       ytdlp,
-      ["--flat-playlist", "--dump-single-json", `${prefix}:${query}`],
+      args,
       {
         signal,
-        maxBuffer: 1024 * 1024 * 15,
+        maxBuffer,
         env: getExecEnv(prefs),
       },
       (error, stdout) => {
@@ -52,50 +78,214 @@ export function searchVideos(query: string, sortOrder: SortOrder, signal: AbortS
           reject(error);
           return;
         }
-
         try {
-          const data = JSON.parse(stdout);
-          const rawEntries = Array.isArray(data.entries) ? data.entries : [];
+          resolve(JSON.parse(stdout) as Record<string, unknown>);
+        } catch (parseError) {
+          reject(parseError);
+        }
+      },
+    );
+  });
+}
 
-          const videos: Video[] = rawEntries
-            .filter((entry: Record<string, unknown>) => entry && typeof entry.id === "object" === false && entry.id)
-            .map((entry: Record<string, unknown>) => {
-              const id = String(entry.id);
-              const thumbs = entry.thumbnails as { url: string }[] | undefined;
-              const bestThumb =
-                thumbs && thumbs.length > 0 ? thumbs[thumbs.length - 1].url : `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
+function getBestThumbnail(entry: Record<string, unknown>, fallback = ""): string {
+  const thumbs = entry.thumbnails as { url?: string }[] | undefined;
+  if (Array.isArray(thumbs) && thumbs.length > 0) {
+    const last = thumbs[thumbs.length - 1]?.url;
+    if (last) return last;
+  }
+  return fallback;
+}
 
-              const rawChannelId = typeof entry.channel_id === "string" ? entry.channel_id : undefined;
+function mapRawEntryToVideo(entry: Record<string, unknown>, fallbackChannel?: string): Video | null {
+  if (!entry || typeof entry.id === "object" || !entry.id) return null;
 
-              return {
-                id,
-                title: String(entry.title || "Untitled Video"),
-                url: String(entry.url || `https://www.youtube.com/watch?v=${id}`),
-                channel: String(entry.channel || entry.uploader || "Unknown Channel"),
-                channelId: rawChannelId?.startsWith("UC") ? rawChannelId : undefined,
-                channelUrl:
-                  typeof entry.channel_url === "string"
-                    ? entry.channel_url
-                    : typeof entry.uploader_url === "string"
-                      ? entry.uploader_url
-                      : undefined,
-                thumbnail: bestThumb,
-                viewCount: typeof entry.view_count === "number" ? entry.view_count : undefined,
-                durationString: typeof entry.duration_string === "string" ? entry.duration_string : undefined,
-              };
-            });
+  const title = typeof entry.title === "string" ? entry.title : "Untitled Video";
+  if (title === "[Private video]" || title === "[Deleted video]" || entry.availability === "private") {
+    return null;
+  }
+
+  const id = String(entry.id);
+  const rawChannelId = typeof entry.channel_id === "string" ? entry.channel_id : undefined;
+
+  return {
+    id,
+    title,
+    url: String(entry.url || `https://www.youtube.com/watch?v=${id}`),
+    channel: String(entry.channel || entry.uploader || fallbackChannel || "Unknown Channel"),
+    channelId: rawChannelId?.startsWith("UC") ? rawChannelId : undefined,
+    channelUrl:
+      typeof entry.channel_url === "string"
+        ? entry.channel_url
+        : typeof entry.uploader_url === "string"
+          ? entry.uploader_url
+          : undefined,
+    thumbnail: getBestThumbnail(entry, `https://i.ytimg.com/vi/${id}/hqdefault.jpg`),
+    viewCount: typeof entry.view_count === "number" ? entry.view_count : undefined,
+    durationString: typeof entry.duration_string === "string" ? entry.duration_string : formatDuration(entry.duration),
+  };
+}
+
+function mapRawEntryToPlaylist(entry: Record<string, unknown>): YouTubePlaylist | null {
+  if (!entry || typeof entry.id === "object" || !entry.id) return null;
+
+  const id = String(entry.id);
+  const url = typeof entry.url === "string" ? entry.url : "";
+  // Keep only real YouTube playlists (exclude channels and unviewable RD* Mixes)
+  if (!url.includes("playlist?list=") || id.startsWith("RD")) {
+    return null;
+  }
+
+  const rawChannelId = typeof entry.channel_id === "string" ? entry.channel_id : undefined;
+  return {
+    id,
+    title: String(entry.title || "Untitled Playlist"),
+    url,
+    channel: String(entry.channel || entry.uploader || "YouTube Playlist"),
+    channelId: rawChannelId?.startsWith("UC") ? rawChannelId : undefined,
+    channelUrl:
+      typeof entry.channel_url === "string"
+        ? entry.channel_url
+        : typeof entry.uploader_url === "string"
+          ? entry.uploader_url
+          : undefined,
+    thumbnail: getBestThumbnail(entry),
+    videoCount: typeof entry.playlist_count === "number" ? entry.playlist_count : undefined,
+  };
+}
+
+function dedupeById<T extends { id: string }>(items: T[]): T[] {
+  const seen = new Set<string>();
+  const result: T[] = [];
+  for (const item of items) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    result.push(item);
+  }
+  return result;
+}
+
+/**
+ * Searches YouTube for both videos and playlist recommendations in parallel via --flat-playlist.
+ */
+export async function searchYouTube(
+  query: string,
+  sortOrder: SortOrder,
+  signal: AbortSignal,
+): Promise<{ videos: Video[]; playlists: YouTubePlaylist[] }> {
+  const prefs = getPreferenceValues<Preferences>();
+  const count = parseInt(prefs.resultCount || "15", 10);
+  const playlistLimit = sortOrder === "playlists" ? count : Math.min(count, 8);
+
+  const videoTask =
+    sortOrder === "playlists"
+      ? Promise.resolve<Video[]>([])
+      : (async () => {
+          const args =
+            sortOrder === "date"
+              ? [
+                  "--flat-playlist",
+                  "--dump-single-json",
+                  "--playlist-end",
+                  String(count),
+                  `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}&sp=CAI%3D`,
+                ]
+              : ["--flat-playlist", "--dump-single-json", `ytsearch${count}:${query}`];
+
+          const data = await runYtDlpJson(args, signal);
+          const rawEntries = Array.isArray(data.entries) ? (data.entries as Record<string, unknown>[]) : [];
+          const videos = dedupeById(
+            rawEntries
+              .filter((entry) => entry && entry.ie_key !== "YoutubeTab")
+              .map((entry) => mapRawEntryToVideo(entry))
+              .filter((v): v is Video => v !== null),
+          );
 
           if (sortOrder === "views") {
             videos.sort((a, b) => (b.viewCount || 0) - (a.viewCount || 0));
           }
+          return videos;
+        })();
 
-          resolve(videos);
-        } catch (parseError) {
-          reject(parseError);
-        }
-      }
+  const playlistTask = (async () => {
+    const data = await runYtDlpJson(
+      [
+        "--flat-playlist",
+        "--dump-single-json",
+        "--playlist-end",
+        String(playlistLimit),
+        `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}&sp=EgIQAw%3D%3D`,
+      ],
+      signal,
     );
-  });
+    const rawEntries = Array.isArray(data.entries) ? (data.entries as Record<string, unknown>[]) : [];
+    return dedupeById(
+      rawEntries.map((entry) => mapRawEntryToPlaylist(entry)).filter((pl): pl is YouTubePlaylist => pl !== null),
+    );
+  })();
+
+  const [videoRes, playlistRes] = await Promise.allSettled([videoTask, playlistTask]);
+
+  if (signal.aborted) {
+    const abortErr = new Error("Aborted");
+    abortErr.name = "AbortError";
+    throw abortErr;
+  }
+
+  if (videoRes.status === "rejected" && playlistRes.status === "rejected") {
+    throw videoRes.reason;
+  }
+
+  return {
+    videos: videoRes.status === "fulfilled" ? videoRes.value : [],
+    playlists: playlistRes.status === "fulfilled" ? playlistRes.value : [],
+  };
+}
+
+/**
+ * Fetches the videos inside a YouTube playlist via --flat-playlist --dump-single-json.
+ */
+export async function fetchPlaylistVideos(
+  playlistUrl: string,
+  signal?: AbortSignal,
+): Promise<{ playlist: YouTubePlaylist; videos: Video[] }> {
+  const data = await runYtDlpJson(
+    ["--flat-playlist", "--dump-single-json", "--playlist-end", "100", playlistUrl],
+    signal,
+  );
+
+  const fallbackChannel =
+    typeof data.channel === "string"
+      ? data.channel
+      : typeof data.uploader === "string"
+        ? data.uploader
+        : "YouTube Playlist";
+
+  const rawEntries = Array.isArray(data.entries) ? (data.entries as Record<string, unknown>[]) : [];
+  const videos = dedupeById(
+    rawEntries.map((entry) => mapRawEntryToVideo(entry, fallbackChannel)).filter((v): v is Video => v !== null),
+  );
+
+  const id = typeof data.id === "string" ? data.id : extractPlaylistIdFromUrl(playlistUrl) || playlistUrl;
+  const rawChannelId = typeof data.channel_id === "string" ? data.channel_id : undefined;
+
+  const playlist: YouTubePlaylist = {
+    id,
+    title: typeof data.title === "string" ? data.title : "YouTube Playlist",
+    url: typeof data.webpage_url === "string" ? data.webpage_url : playlistUrl,
+    channel: fallbackChannel,
+    channelId: rawChannelId?.startsWith("UC") ? rawChannelId : undefined,
+    channelUrl:
+      typeof data.channel_url === "string"
+        ? data.channel_url
+        : typeof data.uploader_url === "string"
+          ? data.uploader_url
+          : undefined,
+    thumbnail: getBestThumbnail(data, videos[0]?.thumbnail || ""),
+    videoCount: typeof data.playlist_count === "number" ? data.playlist_count : videos.length,
+  };
+
+  return { playlist, videos };
 }
 
 /**
@@ -130,7 +320,7 @@ export async function resolveChannelId(video: Video): Promise<string | null> {
       (error, stdout) => {
         const id = stdout?.trim();
         resolve(!error && id?.startsWith("UC") ? id : null);
-      }
+      },
     );
   });
 }
@@ -178,10 +368,7 @@ function parseChannelRssXml(xml: string, fallbackChannel: SubscribedChannel, lim
 /**
  * Fetches the top latest videos across all subscribed channels via public Atom RSS feeds in parallel.
  */
-export async function fetchSubscriptionsFeed(
-  channels: SubscribedChannel[],
-  signal: AbortSignal
-): Promise<Video[]> {
+export async function fetchSubscriptionsFeed(channels: SubscribedChannel[], signal: AbortSignal): Promise<Video[]> {
   if (channels.length === 0) return [];
 
   const prefs = getPreferenceValues<Preferences>();
@@ -194,7 +381,7 @@ export async function fetchSubscriptionsFeed(
       if (!response.ok) return [];
       const xml = await response.text();
       return parseChannelRssXml(xml, channel, perChannel);
-    })
+    }),
   );
 
   const merged: Video[] = [];
@@ -216,42 +403,24 @@ export async function fetchSubscriptionsFeed(
 /**
  * Fetches full metadata (description, exact upload date, likes) for the ⌘+Enter Detail Preview.
  */
-export function fetchVideoDetails(url: string, signal: AbortSignal): Promise<VideoDetails> {
-  const prefs = getPreferenceValues<Preferences>();
-  const ytdlp = prefs.ytdlpPath.trim();
+export async function fetchVideoDetails(url: string, signal: AbortSignal): Promise<VideoDetails> {
+  const data = await runYtDlpJson(["--dump-json", "--skip-download", "--no-playlist", url], signal, 1024 * 1024 * 15);
 
-  return new Promise((resolve, reject) => {
-    execFile(
-      ytdlp,
-      ["--dump-json", "--skip-download", "--no-playlist", url],
-      {
-        signal,
-        maxBuffer: 1024 * 1024 * 15,
-        env: getExecEnv(prefs),
-      },
-      (error, stdout) => {
-        if (error) {
-          reject(error);
-          return;
-        }
-
-        try {
-          const data = JSON.parse(stdout);
-          resolve({
-            description: data.description || "No description available.",
-            uploadDate: data.upload_date,
-            likeCount: typeof data.like_count === "number" ? data.like_count : undefined,
-            viewCount: typeof data.view_count === "number" ? data.view_count : undefined,
-            durationString: data.duration_string,
-            channelId: typeof data.channel_id === "string" ? data.channel_id : undefined,
-            channelUrl: data.channel_url || data.uploader_url,
-          });
-        } catch (parseError) {
-          reject(parseError);
-        }
-      }
-    );
-  });
+  return {
+    description:
+      typeof data.description === "string" && data.description ? data.description : "No description available.",
+    uploadDate: typeof data.upload_date === "string" ? data.upload_date : undefined,
+    likeCount: typeof data.like_count === "number" ? data.like_count : undefined,
+    viewCount: typeof data.view_count === "number" ? data.view_count : undefined,
+    durationString: typeof data.duration_string === "string" ? data.duration_string : undefined,
+    channelId: typeof data.channel_id === "string" ? data.channel_id : undefined,
+    channelUrl:
+      typeof data.channel_url === "string"
+        ? data.channel_url
+        : typeof data.uploader_url === "string"
+          ? data.uploader_url
+          : undefined,
+  };
 }
 
 /**

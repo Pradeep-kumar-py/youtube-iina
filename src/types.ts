@@ -8,7 +8,7 @@ export interface Preferences {
   showRecentVideos: boolean;
 }
 
-export type SortOrder = "relevance" | "date" | "views";
+export type SortOrder = "relevance" | "date" | "views" | "playlists";
 
 export interface Video {
   id: string;
@@ -22,6 +22,17 @@ export interface Video {
   durationString?: string;
   publishedAt?: string;
   watchedAt?: number;
+}
+
+export interface YouTubePlaylist {
+  id: string;
+  title: string;
+  url: string;
+  channel: string;
+  channelId?: string;
+  channelUrl?: string;
+  thumbnail: string;
+  videoCount?: number;
 }
 
 export interface VideoDetails {
@@ -47,4 +58,6 @@ export interface Playlist {
   videos: Video[];
   createdAt: number;
   updatedAt: number;
+  sourcePlaylistId?: string;
+  sourcePlaylistUrl?: string;
 }
