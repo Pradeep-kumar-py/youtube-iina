@@ -97,6 +97,32 @@ function getBestThumbnail(entry: Record<string, unknown>, fallback = ""): string
   return fallback;
 }
 
+function normalizeDescription(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const cleaned = raw.replace(/\s+/g, " ").trim();
+  return cleaned || undefined;
+}
+
+function extractPublishedAt(entry: Record<string, unknown>): string | undefined {
+  if (typeof entry.timestamp === "number" && Number.isFinite(entry.timestamp) && entry.timestamp > 0) {
+    return new Date(entry.timestamp * 1000).toISOString();
+  }
+  if (
+    typeof entry.release_timestamp === "number" &&
+    Number.isFinite(entry.release_timestamp) &&
+    entry.release_timestamp > 0
+  ) {
+    return new Date(entry.release_timestamp * 1000).toISOString();
+  }
+  if (typeof entry.upload_date === "string" && /^\d{8}$/.test(entry.upload_date)) {
+    const year = entry.upload_date.slice(0, 4);
+    const month = entry.upload_date.slice(4, 6);
+    const day = entry.upload_date.slice(6, 8);
+    return `${year}-${month}-${day}T00:00:00Z`;
+  }
+  return undefined;
+}
+
 function mapRawEntryToVideo(entry: Record<string, unknown>, fallbackChannel?: string): Video | null {
   if (!entry || typeof entry.id === "object" || !entry.id) return null;
 
@@ -107,6 +133,12 @@ function mapRawEntryToVideo(entry: Record<string, unknown>, fallbackChannel?: st
 
   const id = String(entry.id);
   const rawChannelId = typeof entry.channel_id === "string" ? entry.channel_id : undefined;
+  const viewCount =
+    typeof entry.view_count === "number"
+      ? entry.view_count
+      : typeof entry.concurrent_view_count === "number"
+        ? entry.concurrent_view_count
+        : undefined;
 
   return {
     id,
@@ -121,8 +153,10 @@ function mapRawEntryToVideo(entry: Record<string, unknown>, fallbackChannel?: st
           ? entry.uploader_url
           : undefined,
     thumbnail: getBestThumbnail(entry, `https://i.ytimg.com/vi/${id}/hqdefault.jpg`),
-    viewCount: typeof entry.view_count === "number" ? entry.view_count : undefined,
+    description: normalizeDescription(entry.description),
+    viewCount,
     durationString: typeof entry.duration_string === "string" ? entry.duration_string : formatDuration(entry.duration),
+    publishedAt: extractPublishedAt(entry),
   };
 }
 
@@ -165,32 +199,63 @@ function dedupeById<T extends { id: string }>(items: T[]): T[] {
   return result;
 }
 
+export interface SearchYouTubeOptions {
+  start?: number;
+  count?: number;
+  includePlaylists?: boolean;
+}
+
+export interface SearchYouTubeResult {
+  videos: Video[];
+  playlists: YouTubePlaylist[];
+  hasMore: boolean;
+  nextStart: number;
+}
+
+function buildVideoSearchTarget(query: string, sortOrder: SortOrder, end: number): string {
+  if (sortOrder === "date") {
+    return `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}&sp=CAISAhAB`;
+  }
+  if (sortOrder === "views") {
+    return `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}&sp=CAMSAhAB`;
+  }
+  return `ytsearch${end}:${query}`;
+}
+
 /**
- * Searches YouTube for both videos and playlist recommendations in parallel via --flat-playlist.
+ * Searches YouTube for videos and playlist recommendations via --flat-playlist with pagination support.
  */
 export async function searchYouTube(
   query: string,
   sortOrder: SortOrder,
   signal: AbortSignal,
-): Promise<{ videos: Video[]; playlists: YouTubePlaylist[] }> {
+  options: SearchYouTubeOptions = {},
+): Promise<SearchYouTubeResult> {
   const prefs = getPreferenceValues<Preferences>();
-  const count = parseInt(prefs.resultCount || "15", 10);
-  const playlistLimit = sortOrder === "playlists" ? count : Math.min(count, 8);
+  const defaultCount = parseInt(prefs.resultCount || "15", 10);
+  const start = Math.max(1, options.start ?? 1);
+  const count = Math.max(1, options.count ?? defaultCount);
+  const end = start + count - 1;
+  const includePlaylists = options.includePlaylists ?? start === 1;
 
   const videoTask =
     sortOrder === "playlists"
-      ? Promise.resolve<Video[]>([])
+      ? Promise.resolve<{ videos: Video[]; rawCount: number; hasNonNull: boolean }>({
+          videos: [],
+          rawCount: 0,
+          hasNonNull: false,
+        })
       : (async () => {
-          const args =
-            sortOrder === "date"
-              ? [
-                  "--flat-playlist",
-                  "--dump-single-json",
-                  "--playlist-end",
-                  String(count),
-                  `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}&sp=CAI%3D`,
-                ]
-              : ["--flat-playlist", "--dump-single-json", `ytsearch${count}:${query}`];
+          const target = buildVideoSearchTarget(query, sortOrder, end);
+          const args = [
+            "--flat-playlist",
+            "--dump-single-json",
+            "--extractor-args",
+            "youtubetab:approximate_date",
+            "--playlist-items",
+            `${start}:${end}`,
+            target,
+          ];
 
           const data = await runYtDlpJson(args, signal);
           const rawEntries = Array.isArray(data.entries) ? (data.entries as Record<string, unknown>[]) : [];
@@ -201,28 +266,44 @@ export async function searchYouTube(
               .filter((v): v is Video => v !== null),
           );
 
-          if (sortOrder === "views") {
-            videos.sort((a, b) => (b.viewCount || 0) - (a.viewCount || 0));
-          }
-          return videos;
+          return {
+            videos,
+            rawCount: rawEntries.length,
+            hasNonNull: rawEntries.some(Boolean),
+          };
         })();
 
-  const playlistTask = (async () => {
-    const data = await runYtDlpJson(
-      [
-        "--flat-playlist",
-        "--dump-single-json",
-        "--playlist-end",
-        String(playlistLimit),
-        `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}&sp=EgIQAw%3D%3D`,
-      ],
-      signal,
-    );
-    const rawEntries = Array.isArray(data.entries) ? (data.entries as Record<string, unknown>[]) : [];
-    return dedupeById(
-      rawEntries.map((entry) => mapRawEntryToPlaylist(entry)).filter((pl): pl is YouTubePlaylist => pl !== null),
-    );
-  })();
+  const playlistTask =
+    sortOrder === "playlists" || includePlaylists
+      ? (async () => {
+          const playlistStart = sortOrder === "playlists" ? start : 1;
+          const playlistEnd = sortOrder === "playlists" ? end : Math.min(count, 8);
+          const data = await runYtDlpJson(
+            [
+              "--flat-playlist",
+              "--dump-single-json",
+              "--playlist-items",
+              `${playlistStart}:${playlistEnd}`,
+              `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}&sp=EgIQAw%3D%3D`,
+            ],
+            signal,
+          );
+          const rawEntries = Array.isArray(data.entries) ? (data.entries as Record<string, unknown>[]) : [];
+          return {
+            playlists: dedupeById(
+              rawEntries
+                .map((entry) => mapRawEntryToPlaylist(entry))
+                .filter((pl): pl is YouTubePlaylist => pl !== null),
+            ),
+            rawCount: rawEntries.length,
+            hasNonNull: rawEntries.some(Boolean),
+          };
+        })()
+      : Promise.resolve<{ playlists: YouTubePlaylist[]; rawCount: number; hasNonNull: boolean }>({
+          playlists: [],
+          rawCount: 0,
+          hasNonNull: false,
+        });
 
   const [videoRes, playlistRes] = await Promise.allSettled([videoTask, playlistTask]);
 
@@ -236,9 +317,19 @@ export async function searchYouTube(
     throw videoRes.reason;
   }
 
+  const videoPayload =
+    videoRes.status === "fulfilled" ? videoRes.value : { videos: [], rawCount: 0, hasNonNull: false };
+  const playlistPayload =
+    playlistRes.status === "fulfilled" ? playlistRes.value : { playlists: [], rawCount: 0, hasNonNull: false };
+
+  const primaryRawCount = sortOrder === "playlists" ? playlistPayload.rawCount : videoPayload.rawCount;
+  const primaryHasNonNull = sortOrder === "playlists" ? playlistPayload.hasNonNull : videoPayload.hasNonNull;
+
   return {
-    videos: videoRes.status === "fulfilled" ? videoRes.value : [],
-    playlists: playlistRes.status === "fulfilled" ? playlistRes.value : [],
+    videos: videoPayload.videos,
+    playlists: playlistPayload.playlists,
+    hasMore: primaryHasNonNull && primaryRawCount >= count,
+    nextStart: start + primaryRawCount,
   };
 }
 
@@ -250,7 +341,15 @@ export async function fetchPlaylistVideos(
   signal?: AbortSignal,
 ): Promise<{ playlist: YouTubePlaylist; videos: Video[] }> {
   const data = await runYtDlpJson(
-    ["--flat-playlist", "--dump-single-json", "--playlist-end", "100", playlistUrl],
+    [
+      "--flat-playlist",
+      "--dump-single-json",
+      "--extractor-args",
+      "youtubetab:approximate_date",
+      "--playlist-end",
+      "100",
+      playlistUrl,
+    ],
     signal,
   );
 
@@ -467,8 +566,11 @@ export function formatUploadDate(yyyymmdd?: string): string {
 
 export function formatRelativeTime(isoDate?: string): string {
   if (!isoDate) return "";
-  const diffMs = Date.now() - Date.parse(isoDate);
-  if (Number.isNaN(diffMs) || diffMs < 0) return "";
+  const parsed = Date.parse(isoDate);
+  if (Number.isNaN(parsed)) return "";
+  const rawDiffMs = Date.now() - parsed;
+  if (rawDiffMs < -86_400_000) return "";
+  const diffMs = Math.max(0, rawDiffMs);
 
   const minutes = Math.floor(diffMs / 60000);
   if (minutes < 60) return `${Math.max(1, minutes)}m ago`;

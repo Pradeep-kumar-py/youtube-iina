@@ -3,6 +3,7 @@ export interface Preferences {
   nodePath?: string;
   resultCount: string;
   videosPerChannel: string;
+  searchLayout?: "list" | "grid";
   gridColumns: string;
   primaryAction: "iina" | "browser" | "details";
   showRecentVideos: boolean;
@@ -18,6 +19,7 @@ export interface Video {
   channelId?: string;
   channelUrl?: string;
   thumbnail: string;
+  description?: string;
   viewCount?: number;
   durationString?: string;
   publishedAt?: string;

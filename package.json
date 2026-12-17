@@ -60,9 +60,18 @@
       "description": "Number of videos to fetch per search query (fewer = slightly faster).",
       "default": "15",
       "data": [
-        { "title": "10 videos", "value": "10" },
-        { "title": "15 videos", "value": "15" },
-        { "title": "20 videos", "value": "20" }
+        {
+          "title": "10 videos",
+          "value": "10"
+        },
+        {
+          "title": "15 videos",
+          "value": "15"
+        },
+        {
+          "title": "20 videos",
+          "value": "20"
+        }
       ]
     },
     {
@@ -73,11 +82,44 @@
       "description": "How many of the newest uploads to pull per subscribed channel in Subscriptions.",
       "default": "3",
       "data": [
-        { "title": "Top 1 latest video", "value": "1" },
-        { "title": "Top 3 latest videos", "value": "3" },
-        { "title": "Top 5 latest videos", "value": "5" },
-        { "title": "Top 10 latest videos", "value": "10" },
-        { "title": "All 15 latest videos", "value": "15" }
+        {
+          "title": "Top 1 latest video",
+          "value": "1"
+        },
+        {
+          "title": "Top 3 latest videos",
+          "value": "3"
+        },
+        {
+          "title": "Top 5 latest videos",
+          "value": "5"
+        },
+        {
+          "title": "Top 10 latest videos",
+          "value": "10"
+        },
+        {
+          "title": "All 15 latest videos",
+          "value": "15"
+        }
+      ]
+    },
+    {
+      "name": "searchLayout",
+      "type": "dropdown",
+      "required": false,
+      "title": "Search Results Layout",
+      "description": "Display search results as a vertical list (with large thumbnail preview) or a grid.",
+      "default": "list",
+      "data": [
+        {
+          "title": "List",
+          "value": "list"
+        },
+        {
+          "title": "Grid",
+          "value": "grid"
+        }
       ]
     },
     {
@@ -88,9 +130,22 @@
       "description": "Number of columns in the video grid.",
       "default": "5",
       "data": [
-        { "title": "Small (5 columns)", "value": "5" },
-        { "title": "Medium (4 columns)", "value": "4" },
-        { "title": "Large (3 columns)", "value": "3" }
+        {
+          "title": "Small (5 columns)",
+          "value": "5"
+        },
+        {
+          "title": "Medium (4 columns)",
+          "value": "4"
+        },
+        {
+          "title": "Large (3 columns)",
+          "value": "3"
+        },
+        {
+          "title": "Extra Large (2 columns)",
+          "value": "2"
+        }
       ]
     },
     {
@@ -101,9 +156,18 @@
       "description": "Default action when pressing Enter on a video.",
       "default": "iina",
       "data": [
-        { "title": "Play in IINA", "value": "iina" },
-        { "title": "Open in Browser", "value": "browser" },
-        { "title": "Show Details", "value": "details" }
+        {
+          "title": "Play in IINA",
+          "value": "iina"
+        },
+        {
+          "title": "Open in Browser",
+          "value": "browser"
+        },
+        {
+          "title": "Show Details",
+          "value": "details"
+        }
       ]
     },
     {
@@ -111,6 +175,7 @@
       "type": "checkbox",
       "required": false,
       "title": "Recent Videos",
+      "description": "Display recently watched videos when the search bar is empty.",
       "label": "Show recent videos when search bar is empty",
       "default": true
     }

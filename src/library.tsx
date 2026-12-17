@@ -5,17 +5,16 @@ import {
   Form,
   Grid,
   Icon,
+  Keyboard,
   Toast,
   confirmAlert,
   getPreferenceValues,
-  open,
+  openExtensionPreferences,
   showToast,
   useNavigation,
 } from "@raycast/api";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  addRecentVideo,
-  addVideoToPlaylist,
   deletePlaylist,
   getLikedVideos,
   getPlaylists,
@@ -23,13 +22,11 @@ import {
   removeLikedVideo,
   removeVideoFromPlaylist,
   renamePlaylist,
-  subscribeChannel,
-  toggleLikedVideo,
-  unsubscribeChannel,
 } from "./storage";
 import { Playlist, Preferences, SubscribedChannel, Video } from "./types";
+import { useVideoLibrary } from "./useVideoLibrary";
 import { CreatePlaylistForm, VideoGridItem } from "./VideoGridItem";
-import { playPlaylistInIINA, resolveChannelId } from "./ytdlp";
+import { playPlaylistInIINA } from "./ytdlp";
 
 const LIKED_FOLDER_ID = "liked";
 
@@ -80,53 +77,69 @@ function RenamePlaylistForm({ playlist, onRenamed }: RenamePlaylistFormProps) {
   );
 }
 
-export default function LibraryCommand() {
+interface LibraryPlaylistDetailViewProps {
+  folderId: string;
+  initialLikedVideos: Video[];
+  initialPlaylists: Playlist[];
+  initialSubscribedChannels: SubscribedChannel[];
+  onLikedVideosChange: (videos: Video[]) => void;
+  onPlaylistsChange: (playlists: Playlist[]) => void;
+  onSubscribedChannelsChange: (channels: SubscribedChannel[]) => void;
+}
+
+function LibraryPlaylistDetailView({
+  folderId,
+  initialLikedVideos,
+  initialPlaylists,
+  initialSubscribedChannels,
+  onLikedVideosChange,
+  onPlaylistsChange,
+  onSubscribedChannelsChange,
+}: LibraryPlaylistDetailViewProps) {
   const prefs = getPreferenceValues<Preferences>();
   const columns = parseInt(prefs.gridColumns || "5", 10);
-
+  const { pop } = useNavigation();
   const [searchText, setSearchText] = useState("");
-  const [selectedFolderId, setSelectedFolderId] = useState<string>(LIKED_FOLDER_ID);
-  const [likedVideos, setLikedVideos] = useState<Video[]>([]);
-  const [playlists, setPlaylists] = useState<Playlist[]>([]);
-  const [subscribedChannels, setSubscribedChannels] = useState<SubscribedChannel[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
 
-  useEffect(() => {
-    Promise.all([getLikedVideos(), getPlaylists(), getSubscribedChannels()]).then(
-      ([liked, savedPlaylists, channels]) => {
-        setLikedVideos(liked);
-        setPlaylists(savedPlaylists);
-        setSubscribedChannels(channels);
-        setIsLoading(false);
-      },
-    );
-  }, []);
+  const {
+    likedVideos,
+    setLikedVideos,
+    playlists,
+    setPlaylists,
+    likedIds,
+    isChannelSubscribed,
+    handlePlayInIINA,
+    handleOpenInBrowser,
+    handleToggleLike,
+    handleToggleSubscribe,
+    handleAddToPlaylist,
+    handlePlaylistCreated,
+  } = useVideoLibrary({
+    initialLikedVideos,
+    initialSubscribedChannels,
+    initialPlaylists,
+    onLikedChange: onLikedVideosChange,
+    onSubscribedChange: onSubscribedChannelsChange,
+    onPlaylistsChange,
+  });
 
+  const isLikedFolder = folderId === LIKED_FOLDER_ID;
   const activePlaylist = useMemo(
-    () => (selectedFolderId === LIKED_FOLDER_ID ? undefined : playlists.find((p) => p.id === selectedFolderId)),
-    [selectedFolderId, playlists],
+    () => (isLikedFolder ? undefined : playlists.find((p) => p.id === folderId)),
+    [isLikedFolder, playlists, folderId],
   );
 
-  const currentFolderName = selectedFolderId === LIKED_FOLDER_ID ? "Liked Videos" : activePlaylist?.name || "Playlist";
-
-  const rawFolderVideos = useMemo(() => {
-    if (selectedFolderId === LIKED_FOLDER_ID) return likedVideos;
-    return activePlaylist?.videos || [];
-  }, [selectedFolderId, likedVideos, activePlaylist]);
+  const currentFolderName = isLikedFolder ? "Liked Videos" : activePlaylist?.name || "Playlist";
+  const rawFolderVideos = useMemo(
+    () => (isLikedFolder ? likedVideos : activePlaylist?.videos || []),
+    [isLikedFolder, likedVideos, activePlaylist],
+  );
 
   const displayedVideos = useMemo(() => {
     const q = searchText.trim().toLowerCase();
     if (!q) return rawFolderVideos;
     return rawFolderVideos.filter((v) => v.title.toLowerCase().includes(q) || v.channel.toLowerCase().includes(q));
   }, [rawFolderVideos, searchText]);
-
-  const likedIds = useMemo(() => new Set(likedVideos.map((v) => v.id)), [likedVideos]);
-  const subscribedIds = useMemo(() => new Set(subscribedChannels.map((c) => c.id)), [subscribedChannels]);
-
-  const handlePlayInIINA = useCallback(async (video: Video) => {
-    await addRecentVideo(video);
-    await open(video.url, "com.colliderli.iina");
-  }, []);
 
   const handlePlayAllInIINA = useCallback(async () => {
     if (displayedVideos.length === 0) return;
@@ -137,95 +150,29 @@ export default function LibraryCommand() {
     await playPlaylistInIINA(displayedVideos, currentFolderName);
   }, [displayedVideos, currentFolderName]);
 
-  const handleOpenInBrowser = useCallback(async (video: Video) => {
-    await addRecentVideo(video);
-    await open(video.url);
-  }, []);
-
-  const handleToggleLike = useCallback(async (video: Video) => {
-    const { liked, videos } = await toggleLikedVideo(video);
-    setLikedVideos(videos);
-    await showToast({
-      style: Toast.Style.Success,
-      title: liked ? "Added to Liked Videos" : "Removed from Liked Videos",
-    });
-  }, []);
-
-  const handleToggleSubscribe = useCallback(
-    async (video: Video) => {
-      const existingById = video.channelId
-        ? subscribedChannels.find((c) => c.id === video.channelId)
-        : subscribedChannels.find((c) => c.title.toLowerCase() === video.channel.toLowerCase());
-
-      if (existingById) {
-        const updated = await unsubscribeChannel(existingById.id);
-        setSubscribedChannels(updated);
-        await showToast({
-          style: Toast.Style.Success,
-          title: `Unsubscribed from ${existingById.title}`,
-        });
-        return;
-      }
-
-      const toast = await showToast({
-        style: Toast.Style.Animated,
-        title: `Subscribing to ${video.channel}...`,
-      });
-
-      const resolvedId = await resolveChannelId(video);
-      if (!resolvedId) {
-        toast.style = Toast.Style.Failure;
-        toast.title = "Could not resolve channel ID";
-        return;
-      }
-
-      const { added, channels } = await subscribeChannel({
-        id: resolvedId,
-        title: video.channel,
-        url: video.channelUrl || `https://www.youtube.com/channel/${resolvedId}`,
-      });
-
-      setSubscribedChannels(channels);
-      toast.style = added ? Toast.Style.Success : Toast.Style.Animated;
-      toast.title = added ? `Subscribed to ${video.channel}` : `Already subscribed to ${video.channel}`;
-    },
-    [subscribedChannels],
-  );
-
-  const handleAddToPlaylist = useCallback(
-    async (playlistId: string, video: Video) => {
-      const targetPlaylist = playlists.find((p) => p.id === playlistId);
-      const { added, playlists: updated } = await addVideoToPlaylist(playlistId, video);
-      setPlaylists(updated);
-
-      await showToast({
-        style: added ? Toast.Style.Success : Toast.Style.Animated,
-        title: added
-          ? `Added to "${targetPlaylist?.name || "Playlist"}"`
-          : `Already in "${targetPlaylist?.name || "Playlist"}"`,
-      });
-    },
-    [playlists],
-  );
-
-  const handlePlaylistCreated = useCallback((created: Playlist) => {
-    setPlaylists((prev) => [created, ...prev]);
-    setSelectedFolderId(created.id);
-  }, []);
-
   const handleRemoveFromCurrentFolder = useCallback(
     async (videoId: string) => {
-      if (selectedFolderId === LIKED_FOLDER_ID) {
+      if (isLikedFolder) {
         const updated = await removeLikedVideo(videoId);
         setLikedVideos(updated);
+        onLikedVideosChange(updated);
         await showToast({ style: Toast.Style.Success, title: "Removed from Liked Videos" });
       } else if (activePlaylist) {
         const updated = await removeVideoFromPlaylist(activePlaylist.id, videoId);
         setPlaylists(updated);
+        onPlaylistsChange(updated);
         await showToast({ style: Toast.Style.Success, title: `Removed from "${activePlaylist.name}"` });
       }
     },
-    [selectedFolderId, activePlaylist],
+    [isLikedFolder, activePlaylist, setLikedVideos, onLikedVideosChange, setPlaylists, onPlaylistsChange],
+  );
+
+  const handleRenamed = useCallback(
+    (updated: Playlist[]) => {
+      setPlaylists(updated);
+      onPlaylistsChange(updated);
+    },
+    [setPlaylists, onPlaylistsChange],
   );
 
   const handleDeleteCurrentPlaylist = useCallback(async () => {
@@ -244,12 +191,176 @@ export default function LibraryCommand() {
 
     const updated = await deletePlaylist(activePlaylist.id);
     setPlaylists(updated);
-    setSelectedFolderId(LIKED_FOLDER_ID);
+    onPlaylistsChange(updated);
     await showToast({
       style: Toast.Style.Success,
       title: `Deleted "${activePlaylist.name}"`,
     });
-  }, [activePlaylist]);
+    pop();
+  }, [activePlaylist, setPlaylists, onPlaylistsChange, pop]);
+
+  const playlistManagementActions = (
+    <>
+      <Action.Push
+        title="New Playlist"
+        icon={Icon.Plus}
+        shortcut={Keyboard.Shortcut.Common.New}
+        target={<CreatePlaylistForm onCreated={handlePlaylistCreated} />}
+      />
+      {activePlaylist && (
+        <>
+          {activePlaylist.sourcePlaylistUrl && (
+            <Action.OpenInBrowser
+              title="Open Playlist on YouTube"
+              url={activePlaylist.sourcePlaylistUrl}
+              shortcut={Keyboard.Shortcut.Common.OpenWith}
+            />
+          )}
+          <Action.Push
+            title="Rename Playlist"
+            icon={Icon.Pencil}
+            shortcut={Keyboard.Shortcut.Common.Edit}
+            target={<RenamePlaylistForm playlist={activePlaylist} onRenamed={handleRenamed} />}
+          />
+          <Action
+            title="Delete Playlist"
+            icon={Icon.Trash}
+            style={Action.Style.Destructive}
+            shortcut={{ modifiers: ["cmd", "shift"], key: "backspace" }}
+            onAction={handleDeleteCurrentPlaylist}
+          />
+        </>
+      )}
+    </>
+  );
+
+  return (
+    <Grid
+      columns={columns}
+      aspectRatio="16/9"
+      fit={Grid.Fit.Fill}
+      navigationTitle={`${currentFolderName} (${rawFolderVideos.length})`}
+      searchText={searchText}
+      onSearchTextChange={setSearchText}
+      searchBarPlaceholder={`Filter ${currentFolderName}...`}
+    >
+      {displayedVideos.length === 0 ? (
+        <Grid.EmptyView
+          icon={isLikedFolder ? Icon.Heart : Icon.Folder}
+          title={rawFolderVideos.length === 0 ? `${currentFolderName} is Empty` : "No Matching Videos"}
+          description={
+            rawFolderVideos.length === 0
+              ? isLikedFolder
+                ? "Press ⌘L on any video in Search or Subscriptions to like it."
+                : "Press ⌘⇧P on any video to add it to this playlist."
+              : "Try clearing your search filter."
+          }
+          actions={<ActionPanel>{playlistManagementActions}</ActionPanel>}
+        />
+      ) : (
+        displayedVideos.map((video) => (
+          <VideoGridItem
+            key={video.id}
+            video={video}
+            isLiked={likedIds.has(video.id)}
+            isSubscribed={isChannelSubscribed(video)}
+            playlists={playlists}
+            onPlayInIINA={handlePlayInIINA}
+            onOpenInBrowser={handleOpenInBrowser}
+            onToggleLike={handleToggleLike}
+            onToggleSubscribe={handleToggleSubscribe}
+            onAddToPlaylist={handleAddToPlaylist}
+            onPlaylistCreated={handlePlaylistCreated}
+            extraActions={
+              <>
+                <Action
+                  title={`Play All (${displayedVideos.length}) in IINA`}
+                  icon={Icon.PlayFilled}
+                  shortcut={{ modifiers: ["cmd", "shift"], key: "enter" }}
+                  onAction={handlePlayAllInIINA}
+                />
+                <Action
+                  title={`Remove from ${currentFolderName}`}
+                  icon={Icon.Trash}
+                  style={Action.Style.Destructive}
+                  shortcut={{ modifiers: ["ctrl"], key: "x" }}
+                  onAction={() => handleRemoveFromCurrentFolder(video.id)}
+                />
+                {playlistManagementActions}
+              </>
+            }
+          />
+        ))
+      )}
+    </Grid>
+  );
+}
+
+export default function LibraryCommand() {
+  const prefs = getPreferenceValues<Preferences>();
+  const columns = parseInt(prefs.gridColumns || "5", 10);
+
+  const [searchText, setSearchText] = useState("");
+  const [likedVideos, setLikedVideos] = useState<Video[]>([]);
+  const [playlists, setPlaylists] = useState<Playlist[]>([]);
+  const [subscribedChannels, setSubscribedChannels] = useState<SubscribedChannel[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+
+  useEffect(() => {
+    Promise.all([getLikedVideos(), getPlaylists(), getSubscribedChannels()]).then(
+      ([liked, savedPlaylists, channels]) => {
+        setLikedVideos(liked);
+        setPlaylists(savedPlaylists);
+        setSubscribedChannels(channels);
+        setIsLoading(false);
+      },
+    );
+  }, []);
+
+  const query = searchText.trim().toLowerCase();
+  const showLikedCard = !query || "liked videos".includes(query);
+  const displayedPlaylists = useMemo(() => {
+    if (!query) return playlists;
+    return playlists.filter((pl) => pl.name.toLowerCase().includes(query));
+  }, [playlists, query]);
+
+  const handlePlaylistCreated = useCallback((created: Playlist) => {
+    setPlaylists((prev) => [created, ...prev]);
+  }, []);
+
+  const handlePlayCollectionInIINA = useCallback(async (videos: Video[], name: string) => {
+    if (videos.length === 0) {
+      await showToast({ style: Toast.Style.Failure, title: `"${name}" has no videos` });
+      return;
+    }
+    await showToast({
+      style: Toast.Style.Animated,
+      title: `Queuing ${videos.length} video${videos.length === 1 ? "" : "s"} in IINA...`,
+    });
+    await playPlaylistInIINA(videos, name);
+  }, []);
+
+  const handleDeletePlaylist = useCallback(async (playlist: Playlist) => {
+    const confirmed = await confirmAlert({
+      title: `Delete "${playlist.name}"?`,
+      message: "This will delete the playlist folder. Your Liked Videos and Subscriptions will not be affected.",
+      primaryAction: {
+        title: "Delete Playlist",
+        style: Alert.ActionStyle.Destructive,
+      },
+    });
+
+    if (!confirmed) return;
+
+    const updated = await deletePlaylist(playlist.id);
+    setPlaylists(updated);
+    await showToast({
+      style: Toast.Style.Success,
+      title: `Deleted "${playlist.name}"`,
+    });
+  }, []);
+
+  const hasAnyPlaylistCard = showLikedCard || displayedPlaylists.length > 0;
 
   return (
     <Grid
@@ -259,144 +370,170 @@ export default function LibraryCommand() {
       isLoading={isLoading}
       searchText={searchText}
       onSearchTextChange={setSearchText}
-      searchBarPlaceholder={`Filter ${currentFolderName}...`}
-      searchBarAccessory={
-        <Grid.Dropdown tooltip="Select Folder" value={selectedFolderId} onChange={setSelectedFolderId}>
-          <Grid.Dropdown.Item
-            title={`Liked Videos (${likedVideos.length})`}
-            value={LIKED_FOLDER_ID}
-            icon={Icon.Heart}
-          />
-          {playlists.length > 0 && (
-            <Grid.Dropdown.Section title="Playlists">
-              {playlists.map((pl) => (
-                <Grid.Dropdown.Item
-                  key={pl.id}
-                  title={`${pl.name} (${pl.videos.length})`}
-                  value={pl.id}
-                  icon={Icon.Folder}
-                />
-              ))}
-            </Grid.Dropdown.Section>
-          )}
-        </Grid.Dropdown>
-      }
+      searchBarPlaceholder="Filter playlists..."
     >
-      {displayedVideos.length === 0 && !isLoading ? (
+      {!hasAnyPlaylistCard && !isLoading ? (
         <Grid.EmptyView
-          icon={selectedFolderId === LIKED_FOLDER_ID ? Icon.Heart : Icon.Folder}
-          title={rawFolderVideos.length === 0 ? `${currentFolderName} is Empty` : "No Matching Videos"}
-          description={
-            rawFolderVideos.length === 0
-              ? selectedFolderId === LIKED_FOLDER_ID
-                ? "Press ⌘L on any video in Search or Subscriptions to like it, or press ⌘N to create a playlist."
-                : "Press ⌘⇧P on any video to add it to this playlist."
-              : "Try clearing your search filter."
-          }
+          icon={Icon.Folder}
+          title="No Matching Playlists"
+          description="Try clearing your search filter, or press ⌘N to create a new playlist."
           actions={
             <ActionPanel>
               <Action.Push
                 title="New Playlist"
                 icon={Icon.Plus}
-                shortcut={{ modifiers: ["cmd"], key: "n" }}
+                shortcut={Keyboard.Shortcut.Common.New}
                 target={<CreatePlaylistForm onCreated={handlePlaylistCreated} />}
               />
-              {activePlaylist && (
-                <>
-                  {activePlaylist.sourcePlaylistUrl && (
-                    <Action.OpenInBrowser
-                      title="Open Playlist on YouTube"
-                      url={activePlaylist.sourcePlaylistUrl}
-                      shortcut={{ modifiers: ["cmd", "shift"], key: "o" }}
-                    />
-                  )}
-                  <Action.Push
-                    title="Rename Playlist"
-                    icon={Icon.Pencil}
-                    shortcut={{ modifiers: ["cmd"], key: "e" }}
-                    target={<RenamePlaylistForm playlist={activePlaylist} onRenamed={setPlaylists} />}
-                  />
-                  <Action
-                    title="Delete Playlist"
-                    icon={Icon.Trash}
-                    style={Action.Style.Destructive}
-                    shortcut={{ modifiers: ["cmd", "shift"], key: "backspace" }}
-                    onAction={handleDeleteCurrentPlaylist}
-                  />
-                </>
-              )}
+              <Action
+                title="Open Extension Preferences"
+                icon={Icon.Gear}
+                shortcut={{ modifiers: ["cmd", "shift"], key: "," }}
+                onAction={openExtensionPreferences}
+              />
             </ActionPanel>
           }
         />
       ) : (
-        displayedVideos.map((video) => {
-          const isSubscribed = video.channelId
-            ? subscribedIds.has(video.channelId)
-            : subscribedChannels.some((c) => c.title.toLowerCase() === video.channel.toLowerCase());
+        <Grid.Section title="All Playlists">
+          {showLikedCard && (
+            <Grid.Item
+              key={LIKED_FOLDER_ID}
+              content={likedVideos[0]?.thumbnail || Icon.Heart}
+              title="Liked Videos"
+              subtitle={`${likedVideos.length} video${likedVideos.length === 1 ? "" : "s"}`}
+              accessory={{ icon: Icon.Heart, tooltip: "Liked Videos" }}
+              actions={
+                <ActionPanel>
+                  <ActionPanel.Section>
+                    <Action.Push
+                      title="Open Liked Videos"
+                      icon={Icon.Heart}
+                      target={
+                        <LibraryPlaylistDetailView
+                          folderId={LIKED_FOLDER_ID}
+                          initialLikedVideos={likedVideos}
+                          initialPlaylists={playlists}
+                          initialSubscribedChannels={subscribedChannels}
+                          onLikedVideosChange={setLikedVideos}
+                          onPlaylistsChange={setPlaylists}
+                          onSubscribedChannelsChange={setSubscribedChannels}
+                        />
+                      }
+                    />
+                    {likedVideos.length > 0 && (
+                      <Action
+                        title={`Play All (${likedVideos.length}) in IINA`}
+                        icon={Icon.PlayFilled}
+                        shortcut={{ modifiers: ["cmd", "shift"], key: "enter" }}
+                        onAction={() => handlePlayCollectionInIINA(likedVideos, "Liked Videos")}
+                      />
+                    )}
+                    <Action.Push
+                      title="New Playlist"
+                      icon={Icon.Plus}
+                      shortcut={Keyboard.Shortcut.Common.New}
+                      target={<CreatePlaylistForm onCreated={handlePlaylistCreated} />}
+                    />
+                  </ActionPanel.Section>
 
-          return (
-            <VideoGridItem
-              key={video.id}
-              video={video}
-              isLiked={likedIds.has(video.id)}
-              isSubscribed={isSubscribed}
-              playlists={playlists}
-              onPlayInIINA={handlePlayInIINA}
-              onOpenInBrowser={handleOpenInBrowser}
-              onToggleLike={handleToggleLike}
-              onToggleSubscribe={handleToggleSubscribe}
-              onAddToPlaylist={handleAddToPlaylist}
-              onPlaylistCreated={handlePlaylistCreated}
-              extraActions={
-                <>
-                  <Action
-                    title={`Play All (${displayedVideos.length}) in IINA`}
-                    icon={Icon.PlayFilled}
-                    shortcut={{ modifiers: ["cmd", "shift"], key: "enter" }}
-                    onAction={handlePlayAllInIINA}
-                  />
-                  <Action
-                    title={`Remove from ${currentFolderName}`}
-                    icon={Icon.Trash}
-                    style={Action.Style.Destructive}
-                    shortcut={{ modifiers: ["ctrl"], key: "x" }}
-                    onAction={() => handleRemoveFromCurrentFolder(video.id)}
-                  />
-                  <Action.Push
-                    title="New Playlist"
-                    icon={Icon.Plus}
-                    shortcut={{ modifiers: ["cmd"], key: "n" }}
-                    target={<CreatePlaylistForm onCreated={handlePlaylistCreated} />}
-                  />
-                  {activePlaylist && (
-                    <>
-                      {activePlaylist.sourcePlaylistUrl && (
+                  <ActionPanel.Section>
+                    <Action
+                      title="Open Extension Preferences"
+                      icon={Icon.Gear}
+                      shortcut={{ modifiers: ["cmd", "shift"], key: "," }}
+                      onAction={openExtensionPreferences}
+                    />
+                  </ActionPanel.Section>
+                </ActionPanel>
+              }
+            />
+          )}
+
+          {displayedPlaylists.map((playlist) => {
+            const countText = `${playlist.videos.length} video${playlist.videos.length === 1 ? "" : "s"}`;
+            const subtitle = playlist.sourcePlaylistId ? `${countText} • YouTube` : countText;
+            return (
+              <Grid.Item
+                key={playlist.id}
+                content={playlist.videos[0]?.thumbnail || (playlist.sourcePlaylistId ? Icon.List : Icon.Folder)}
+                title={playlist.name}
+                subtitle={subtitle}
+                accessory={{
+                  icon: playlist.sourcePlaylistId ? Icon.List : Icon.Folder,
+                  tooltip: playlist.sourcePlaylistId ? "Saved YouTube Playlist" : "Custom Playlist",
+                }}
+                actions={
+                  <ActionPanel>
+                    <ActionPanel.Section>
+                      <Action.Push
+                        title="Open Playlist"
+                        icon={Icon.Folder}
+                        target={
+                          <LibraryPlaylistDetailView
+                            folderId={playlist.id}
+                            initialLikedVideos={likedVideos}
+                            initialPlaylists={playlists}
+                            initialSubscribedChannels={subscribedChannels}
+                            onLikedVideosChange={setLikedVideos}
+                            onPlaylistsChange={setPlaylists}
+                            onSubscribedChannelsChange={setSubscribedChannels}
+                          />
+                        }
+                      />
+                      {playlist.videos.length > 0 && (
+                        <Action
+                          title={`Play All (${playlist.videos.length}) in IINA`}
+                          icon={Icon.PlayFilled}
+                          shortcut={{ modifiers: ["cmd", "shift"], key: "enter" }}
+                          onAction={() => handlePlayCollectionInIINA(playlist.videos, playlist.name)}
+                        />
+                      )}
+                      {playlist.sourcePlaylistUrl && (
                         <Action.OpenInBrowser
                           title="Open Playlist on YouTube"
-                          url={activePlaylist.sourcePlaylistUrl}
-                          shortcut={{ modifiers: ["cmd", "shift"], key: "o" }}
+                          url={playlist.sourcePlaylistUrl}
+                          shortcut={Keyboard.Shortcut.Common.OpenWith}
                         />
                       )}
                       <Action.Push
+                        title="New Playlist"
+                        icon={Icon.Plus}
+                        shortcut={Keyboard.Shortcut.Common.New}
+                        target={<CreatePlaylistForm onCreated={handlePlaylistCreated} />}
+                      />
+                    </ActionPanel.Section>
+
+                    <ActionPanel.Section>
+                      <Action.Push
                         title="Rename Playlist"
                         icon={Icon.Pencil}
-                        shortcut={{ modifiers: ["cmd"], key: "e" }}
-                        target={<RenamePlaylistForm playlist={activePlaylist} onRenamed={setPlaylists} />}
+                        shortcut={Keyboard.Shortcut.Common.Edit}
+                        target={<RenamePlaylistForm playlist={playlist} onRenamed={setPlaylists} />}
                       />
                       <Action
                         title="Delete Playlist"
                         icon={Icon.Trash}
                         style={Action.Style.Destructive}
                         shortcut={{ modifiers: ["cmd", "shift"], key: "backspace" }}
-                        onAction={handleDeleteCurrentPlaylist}
+                        onAction={() => handleDeletePlaylist(playlist)}
                       />
-                    </>
-                  )}
-                </>
-              }
-            />
-          );
-        })
+                    </ActionPanel.Section>
+
+                    <ActionPanel.Section>
+                      <Action
+                        title="Open Extension Preferences"
+                        icon={Icon.Gear}
+                        shortcut={{ modifiers: ["cmd", "shift"], key: "," }}
+                        onAction={openExtensionPreferences}
+                      />
+                    </ActionPanel.Section>
+                  </ActionPanel>
+                }
+              />
+            );
+          })}
+        </Grid.Section>
       )}
     </Grid>
   );
